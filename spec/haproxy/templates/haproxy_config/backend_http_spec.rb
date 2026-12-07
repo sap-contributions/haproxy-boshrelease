@@ -802,7 +802,7 @@ describe 'config/haproxy.config backend http-routers' do
     end
   end
 
-  context 'when ha_proxy.backend_server_template.templates is empty' do
+  context 'when ha_proxy.backend_server_template.count is missing' do
     let(:properties) do
       {
         'resolvers' => [{ 'public' => '1.1.1.1' }],
@@ -818,7 +818,24 @@ describe 'config/haproxy.config backend http-routers' do
     it 'aborts with a meaningful error message' do
       expect do
         backend_http1
-      end.to raise_error('Conflicting configuration. Usage of server-template is enabled, but no count for number of server slots provided')
+      end.to raise_error('Conflicting configuration. Usage of server-template requires a positive integer count')
+    end
+
+    [0, -1, '3'].each do |count|
+      context "when count is #{count.inspect}" do
+        let(:properties) do
+          parent_properties = super()
+          parent_properties.merge({
+            'backend_server_template' => parent_properties.fetch('backend_server_template').merge({ 'count' => count })
+          })
+        end
+
+        it 'aborts with a meaningful error message' do
+          expect do
+            backend_http1
+          end.to raise_error('Conflicting configuration. Usage of server-template requires a positive integer count')
+        end
+      end
     end
   end
 

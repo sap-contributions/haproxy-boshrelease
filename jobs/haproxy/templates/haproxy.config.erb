@@ -253,8 +253,11 @@ end
     abort("Conflicting configuration. Usage of server-template is enabled, but no templates provided")
   end
 
-  if p("ha_proxy.backend_server_template.enabled") && !p("ha_proxy.backend_server_template.count", nil)
-    abort("Conflicting configuration. Usage of server-template is enabled, but no count for number of server slots provided")
+  if p("ha_proxy.backend_server_template.enabled")
+    count = p("ha_proxy.backend_server_template.count", nil)
+    unless count.is_a?(Integer) && count > 0
+      abort("Conflicting configuration. Usage of server-template requires a positive integer count")
+    end
   end
 
   if p("ha_proxy.backend_server_template.enabled") && p("ha_proxy.resolvers").empty?

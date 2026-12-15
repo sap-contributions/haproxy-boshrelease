@@ -596,11 +596,26 @@ properties:
   ha_proxy.enable_additional_health_check_proxy:
       description: "Enable the additional health check listener with use of the PROXY protocol"
   ha_proxy.binding_ip:
-    description: "If there are multiple ethernet interfaces, specify which one to bind. Set to `::` to bind to all IPv6 interfaces (no IPv4). IPv6 must be enabled on the HAProxy VM in the deployment manifest."
+    description: "If there are multiple ethernet interfaces, specify which one to bind. Set to `::` to bind to all IPv6 interfaces (no IPv4). IPv6 must be enabled on the HAProxy VM in the deployment manifest. Must remain at its default when ha_proxy.bindings is configured."
     default: ""
   ha_proxy.v4v6:
-    description: "Boolean, disabled by default. Enables binding to all IPv4 and IPv6 interfaces. Only applies if `ha_proxy.binding_ip` is set to `::`."
+    description: "Boolean, disabled by default. Enables binding to all IPv4 and IPv6 interfaces. Only applies if `ha_proxy.binding_ip` is set to `::`. Must remain at its default when ha_proxy.bindings is configured."
     default: false
+  ha_proxy.bindings:
+    description: |
+      Socket bindings for generated frontends and health checks (excluding stats).
+      IP and mode are optional. An empty IP binds all IPv4 interfaces; "::" binds IPv6.
+      Modes: v4only, v6only or v4v6. No mode adds no bind flag.
+      Omit to use ha_proxy.binding_ip and ha_proxy.v4v6; otherwise both must remain at their defaults.
+    default: ~
+    example:
+      bindings:
+      # Separate IPv4 and IPv6 sockets:
+      - ip: "0.0.0.0"
+        mode: v4only
+      - ip: "::"
+        mode: v6only
+      # For one dual-stack socket, use only: {ip: "::", mode: v4v6}
 
   ha_proxy.blocked_hostnames:
     description: "List of hostnames to block for http(s). Requests whose Host header exactly matches an entry are denied with HTTP 403. Entries are matched case-insensitively."

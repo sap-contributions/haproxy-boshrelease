@@ -23,6 +23,7 @@
 <%- else -%>
 <%-
 require "digest"
+require "ipaddr"
 # Ruby Variables to make the template more readable
 
 # Stats Binding Variables {{{
@@ -183,13 +184,49 @@ if ![true, false].include?(include_haproxy_patches)
 end
 
 # }}}
-# IPv4 and IPv6 binding (v4v6) Option {{{
-v4v6 = ""
-if_p("ha_proxy.v4v6") do
-  if p("ha_proxy.binding_ip") == "::"
-    v4v6 = "v4v6"
+# Socket Bindings {{{
+bindings = p("ha_proxy.bindings", nil)
+if !bindings.nil? && (p("ha_proxy.binding_ip") != "" || p("ha_proxy.v4v6") != false)
+  abort "Conflicting configuration: ha_proxy.bindings cannot be combined with ha_proxy.binding_ip or ha_proxy.v4v6 (except their defaults)"
+end
+if !bindings.nil? && (!bindings.is_a?(Array) || bindings.empty?)
+  abort "Invalid ha_proxy.bindings: expected a non-empty list"
+end
+if bindings.nil?
+  bindings = [{
+    "ip" => p("ha_proxy.binding_ip"),
+    "options" => p("ha_proxy.v4v6") && p("ha_proxy.binding_ip") == "::" ? "v4v6" : ""
+  }]
+else
+  bindings = bindings.map do |binding|
+    unless binding.is_a?(Hash)
+      abort "Invalid ha_proxy.bindings entry: #{binding.inspect} (expected a map with optional ip and mode)"
+    end
+    ip = binding.fetch("ip", "")
+    begin
+      raise IPAddr::InvalidAddressError if ip.is_a?(String) && ip.include?("/")
+      ipv6 = false
+      ipv6 = IPAddr.new(ip).ipv6? unless ip == ""
+    rescue IPAddr::Error, TypeError
+      abort "Invalid ha_proxy.bindings ip: #{ip.inspect}"
+    end
+    mode = binding.fetch("mode", "")
+    if binding.key?("mode") && !["v4only", "v6only", "v4v6"].include?(mode)
+      abort "Invalid ha_proxy.bindings mode: expected v4only, v6only or v4v6"
+    end
+    if mode == "v4only" && ipv6
+      abort "Invalid ha_proxy.bindings: mode v4only requires an empty or IPv4 ip, got #{ip.inspect}"
+    end
+    if ["v6only", "v4v6"].include?(mode) && !ipv6
+      abort "Invalid ha_proxy.bindings: mode #{mode} requires an IPv6 ip, got #{ip.inspect}"
+    end
+    {
+      "ip" => ip,
+      "options" => mode == "v4only" ? "" : mode
+    }
   end
 end
+
 # }}}
 
 # ALPN Option {{{
@@ -408,7 +445,9 @@ listen stats
 
 <% if p("ha_proxy.enable_health_check_http") %>
 listen health_check_http_url
-    bind <%= p("ha_proxy.binding_ip") %>:<%= p("ha_proxy.health_check_port") %> <%= v4v6 %>
+  <%- bindings.each do |binding| -%>
+    bind <%= binding["ip"] %>:<%= p("ha_proxy.health_check_port") %> <%= binding["options"] %>
+  <%- end -%>
     mode http
     option httpclose
     monitor-uri /health
@@ -421,7 +460,9 @@ listen health_check_http_url
 
 <%- if enable_additional_health_check_proxy -%>
 listen health_check_http_url_proxy_protocol
-    bind <%= p("ha_proxy.binding_ip") %>:<%= p("ha_proxy.health_check_port") + 1 %> accept-proxy <%= v4v6 %>
+  <%- bindings.each do |binding| -%>
+    bind <%= binding["ip"] %>:<%= p("ha_proxy.health_check_port") + 1 %> accept-proxy <%= binding["options"] %>
+  <%- end -%>
     mode http
     option httpclose
     monitor-uri /health
@@ -454,7 +495,9 @@ backend st_tcp_conn_rate
 # HTTP Frontend {{{
 frontend http-in
     mode http
-    bind <%= p("ha_proxy.binding_ip") %>:80 <%= accept_proxy %> <%= v4v6 %>
+  <%- bindings.each do |binding| -%>
+    bind <%= binding["ip"] %>:80 <%= accept_proxy %> <%= binding["options"] %>
+  <%- end -%>
   <%- if properties.ha_proxy.frontend_config -%>
     <%= format_indented_multiline_config(p("ha_proxy.frontend_config")) %>
   <%- end -%>
@@ -573,7 +616,9 @@ frontend http-in
 # HTTPS Frontend {{{
 frontend https-in
     mode http
-    bind <%= p("ha_proxy.binding_ip") %>:443 <%= accept_proxy %> <%= tls_bind_options %> <%= v4v6 %> <%= default_alpn_config %>
+  <%- bindings.each do |binding| -%>
+    bind <%= binding["ip"] %>:443 <%= accept_proxy %> <%= tls_bind_options %> <%= binding["options"] %> <%= default_alpn_config %>
+  <%- end -%>
     # Set this acl when the request is a route service request, used by ha_proxy.forward_true_client_ip_header and ha_proxy.forwarded_client_cert
     acl route_service_request hdr(X-Cf-Proxy-Signature) -m found
   <%- if disable_domain_fronting -%>
@@ -781,7 +826,9 @@ frontend https-in
 # HTTPS Websockets Frontend {{{
 frontend wss-in
     mode http
-    bind <%= p("ha_proxy.binding_ip") %>:4443 <%= accept_proxy %> <%= tls_bind_options %> <%= v4v6 %>
+  <%- bindings.each do |binding| -%>
+    bind <%= binding["ip"] %>:4443 <%= accept_proxy %> <%= tls_bind_options %> <%= binding["options"] %>
+  <%- end -%>
   <%- if disable_domain_fronting -%>
     # Check whether the client is attempting domain fronting.
     # Ensure a host header exists to check against
@@ -1055,7 +1102,9 @@ backend http-routed-backend-<%= prefix_hash %>
 
 frontend cf_tcp_routing
     mode tcp
-    bind <%= p("ha_proxy.binding_ip") %>:<%= p("ha_proxy.tcp_routing.port_range") %> <%= v4v6 %>
+  <%- bindings.each do |binding| -%>
+    bind <%= binding["ip"] %>:<%= p("ha_proxy.tcp_routing.port_range") %> <%= binding["options"] %>
+  <%- end -%>
     default_backend cf_tcp_routers
 
 backend cf_tcp_routers
@@ -1085,10 +1134,12 @@ end -%>
 <% tcp.each do |tcp_proxy| -%>
 frontend tcp-frontend_<%= tcp_proxy["name"]%>
     mode tcp
+  <%- bindings.each do |binding| -%>
   <%- if tcp_proxy["ssl"] -%>
-    bind <%= p("ha_proxy.binding_ip") %>:<%= tcp_proxy["port"] %> <%= tcp_accept_proxy %> <%= tls_bind_options %> <%= v4v6 %>
+    bind <%= binding["ip"] %>:<%= tcp_proxy["port"] %> <%= tcp_accept_proxy %> <%= tls_bind_options %> <%= binding["options"] %>
   <%- else -%>
-    bind <%= p("ha_proxy.binding_ip") %>:<%= tcp_proxy["port"] %> <%= tcp_accept_proxy %> <%= v4v6 %>
+    bind <%= binding["ip"] %>:<%= tcp_proxy["port"] %> <%= tcp_accept_proxy %> <%= binding["options"] %>
+  <%- end -%>
   <%- end -%>
     <%- if p("ha_proxy.expect_proxy_cidrs", []).size > 0 -%>
       tcp-request connection expect-proxy layer4 if { src -f /var/vcap/jobs/haproxy/config/expect_proxy_cidrs.txt }
@@ -1141,7 +1192,9 @@ backend tcp-<%= tcp_proxy["name"] %>
 
   <%- if tcp_proxy["health_check_http"]  -%>
 listen health_check_http_tcp-<%= tcp_proxy["name"] %>
-    bind <%= p("ha_proxy.binding_ip") %>:<%= tcp_proxy["health_check_http"] %> <%= v4v6 %>
+    <%- bindings.each do |binding| -%>
+    bind <%= binding["ip"] %>:<%= tcp_proxy["health_check_http"] %> <%= binding["options"] %>
+    <%- end -%>
     mode http
     monitor-uri /health
     <%- if p("ha_proxy.accept_proxy") && !p("ha_proxy.disable_health_check_proxy") -%>
@@ -1152,7 +1205,9 @@ listen health_check_http_tcp-<%= tcp_proxy["name"] %>
 
     <%- if enable_additional_health_check_proxy -%>
 listen health_check_http_tcp-<%= tcp_proxy["name"] %>_proxy_protocol
-    bind <%= p("ha_proxy.binding_ip") %>:<%= tcp_proxy["health_check_http"] + 1 %> accept-proxy <%= v4v6 %>
+    <%- bindings.each do |binding| -%>
+    bind <%= binding["ip"] %>:<%= tcp_proxy["health_check_http"] + 1 %> accept-proxy <%= binding["options"] %>
+    <%- end -%>
     mode http
     monitor-uri /health
     acl tcp-<%= tcp_proxy["name"] %>-routers_down nbsrv(tcp-<%= tcp_proxy["name"] %>) eq 0

@@ -76,6 +76,17 @@ However, if you want to run exactly one specific test, make sure you pass the ex
 
 Running tests in focus will also preserve the bosh container running after tests complete, so that you can easily run tests again without having to wait for bosh set-up again.
 
+### Socket Bindings
+
+Run the dual-stack and separate-socket tests:
+
+```shell
+VARIANT=openssl ./run-local.sh -F "Socket Bindings"
+```
+
+Both tests enable IPv6 in the HAProxy VM, send IPv4 and IPv6 requests over loopback
+via SSH, and check the number of listening sockets. External IPv6 networking is not required.
+
 ### Parallelism
 
 By default, Ginkgo runs the test suite with smart parallelism (`-p`), automatically choosing the number of parallel nodes based on the available CPU count. You can override this with the `-P` flag:
